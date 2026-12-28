@@ -69,9 +69,9 @@ class Config:
     api_secret: str = ""
     dry_run: bool = True
     kill_switch: bool = False
-    entry_price: Decimal = Decimal("48100")
-    target_price: Decimal = Decimal("49700")
-    stop_price: Decimal = Decimal("47500")
+    entry_price: Decimal = Decimal("47000")
+    target_price: Decimal = Decimal("49000")
+    stop_price: Decimal = Decimal("46200")
     max_usdt: Decimal = HARD_MAX_USDT
     poll_seconds: int = 30
     state_file: Path = Path("state.json")
@@ -104,9 +104,9 @@ class Config:
             api_secret=os.environ.get("BINANCE_API_SECRET", ""),
             dry_run=_env_bool("DRY_RUN", True),
             kill_switch=_env_bool("KILL_SWITCH", False),
-            entry_price=_env_decimal("ENTRY_PRICE", "48100"),
-            target_price=_env_decimal("TARGET_PRICE", "49700"),
-            stop_price=_env_decimal("STOP_PRICE", "47500"),
+            entry_price=_env_decimal("ENTRY_PRICE", "47000"),
+            target_price=_env_decimal("TARGET_PRICE", "49000"),
+            stop_price=_env_decimal("STOP_PRICE", "46200"),
             max_usdt=_env_decimal("MAX_USDT", "5"),
             poll_seconds=int(os.environ.get("POLL_SECONDS", "30")),
             state_file=Path(os.environ.get("STATE_FILE", "state.json")),
@@ -130,6 +130,9 @@ class State:
     entry_fill_price: str | None = None
     quantity: str | None = None    # BTC quantity held
     close_reason: str | None = None
+    # Mode that created this state. None = legacy state file written
+    # before this field existed (untrusted when switching to live).
+    dry_run: bool | None = None
     updated_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict:
@@ -140,6 +143,7 @@ class State:
             "entry_fill_price": self.entry_fill_price,
             "quantity": self.quantity,
             "close_reason": self.close_reason,
+            "dry_run": self.dry_run,
             "updated_at": self.updated_at,
         }
 
@@ -148,6 +152,9 @@ class State:
         phase = data.get("phase", "idle")
         if phase not in PHASES:
             raise ValueError(f"Unknown phase in state file: {phase!r}")
+        dry_run = data.get("dry_run")
+        if dry_run is not None and not isinstance(dry_run, bool):
+            raise ValueError(f"Invalid dry_run in state file: {dry_run!r}")
         return cls(
             phase=phase,
             buy_order_id=data.get("buy_order_id"),
@@ -155,6 +162,7 @@ class State:
             entry_fill_price=data.get("entry_fill_price"),
             quantity=data.get("quantity"),
             close_reason=data.get("close_reason"),
+            dry_run=dry_run,
             updated_at=float(data.get("updated_at", time.time())),
         )
 
@@ -347,7 +355,7 @@ class BinanceClient:
         """
         Market buy spending exactly quote_usdt.
 
-        Why not a LIMIT buy? With a 5 USDT budget at ~48100 and
+        Why not a LIMIT buy? With a 5 USDT budget at ~47000 and
         stepSize=0.00001, flooring the quantity gives 0.00010 BTC =
         4.81 USDT, below minNotional=5, so Binance would reject it.
         quoteOrderQty spends exactly the capped amount instead.
@@ -393,7 +401,46 @@ class Bot:
         self.cfg = cfg
         self.client = client
         self._filters = filters
+        state_existed = cfg.state_file.exists()
         self.state = load_state(cfg.state_file)
+        self._guard_mode_switch(state_existed)
+
+    def _guard_mode_switch(self, state_existed: bool = True) -> None:
+        """Never carry a position/state across dry-run <-> live.
+
+        A dry-run "holding" state is imaginary: if the operator flips
+        DRY_RUN=false and that state survived, the bot could try to
+        sell BTC it does not own. So on any mode mismatch — including
+        a legacy state file with no recorded mode when starting live —
+        reset to a clean idle state for the current mode. Legacy state
+        in dry-run is kept (normal dry-run operation is not broken)
+        and stamped with the current mode for future switches.
+        """
+        recorded = self.state.dry_run
+        if not state_existed:
+            # Fresh start, no state file: just stamp the current mode.
+            self.state.dry_run = self.cfg.dry_run
+            self._save()
+            return
+        if recorded is None and self.cfg.dry_run:
+            self.state.dry_run = True
+            self._save()
+            return
+        if recorded is not None and recorded == self.cfg.dry_run:
+            return
+        if recorded is None:
+            log.warning(
+                "تحذير أمان: ملف الحالة قديم ولا يسجّل وضع التشغيل "
+                "(تجريبي/حقيقي)، والتشغيل الحالي حقيقي — أصفّر الحالة "
+                "إلى idle نظيفة بدل الوثوق بحالة مجهولة الوضع.")
+        else:
+            log.warning(
+                "تحذير أمان: تبدّل وضع التشغيل (الحالة سُجّلت بوضع "
+                "DRY_RUN=%s والحالي DRY_RUN=%s) — أصفّر الحالة إلى idle "
+                "نظيفة بدل الاستمرار بحالة الوضع الآخر.",
+                recorded, self.cfg.dry_run)
+        self.state = State(phase="idle", dry_run=self.cfg.dry_run)
+        self._save()
 
     @property
     def filters(self) -> SymbolFilters:
@@ -420,6 +467,7 @@ class Bot:
             self._save()
 
     def _save(self) -> None:
+        self.state.dry_run = self.cfg.dry_run
         save_state(self.cfg.state_file, self.state)
 
     def step(self) -> str:

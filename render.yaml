@@ -5,6 +5,7 @@ services:
   - type: web
     name: sukuna-binance-bot
     runtime: python
+    region: frankfurt   # Binance rejects US IPs (HTTP 451); never use a US region
     plan: free
     buildCommand: "true"          # stdlib only, nothing to install
     startCommand: "python3 bot.py"
@@ -19,11 +20,11 @@ services:
       - key: KILL_SWITCH
         value: "false"
       - key: ENTRY_PRICE
-        value: "48100"
+        value: "47000"
       - key: TARGET_PRICE
-        value: "49700"
+        value: "49000"
       - key: STOP_PRICE
-        value: "47500"
+        value: "46200"
       - key: MAX_USDT
         value: "5"
       - key: POLL_SECONDS

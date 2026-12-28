@@ -36,9 +36,9 @@ FILTERS = SymbolFilters(
 def make_cfg(tmpdir, **overrides):
     base = dict(
         dry_run=True,
-        entry_price=Decimal("48100"),
-        target_price=Decimal("49700"),
-        stop_price=Decimal("47500"),
+        entry_price=Decimal("47000"),
+        target_price=Decimal("49000"),
+        stop_price=Decimal("46200"),
         max_usdt=Decimal("5"),
         state_file=Path(tmpdir) / "state.json",
     )
@@ -83,7 +83,7 @@ class FakeClient:
             "orderId": order_id,
             "status": self.order_status,
             "executedQty": "0.00010",
-            "cummulativeQuoteQty": "4.81",
+            "cummulativeQuoteQty": "4.70",
         }
 
 
@@ -100,19 +100,19 @@ class TestQuantityMath(unittest.TestCase):
     def test_floor_to_step(self):
         self.assertEqual(floor_to_step(Decimal("0.000109"), Decimal("0.00001")),
                          Decimal("0.00010"))
-        self.assertEqual(floor_to_step(Decimal("48100.019"), Decimal("0.01")),
-                         Decimal("48100.01"))
+        self.assertEqual(floor_to_step(Decimal("47000.019"), Decimal("0.01")),
+                         Decimal("47000.01"))
 
     def test_limit_buy_quantity_at_5_usdt_fails_min_notional(self):
-        # Real constraint found by these tests: flooring 5/48100 to
-        # stepSize gives 0.00010 BTC = 4.81 USDT < minNotional 5.
+        # Real constraint found by these tests: flooring 5/47000 to
+        # stepSize gives 0.00010 BTC = 4.70 USDT < minNotional 5.
         # That is why the bot buys with quoteOrderQty instead.
         with self.assertRaises(ValueError):
-            buy_quantity(Decimal("5"), Decimal("48100"), FILTERS)
+            buy_quantity(Decimal("5"), Decimal("47000"), FILTERS)
 
     def test_buy_quantity_below_min_notional_rejected(self):
         with self.assertRaises(ValueError):
-            buy_quantity(Decimal("4"), Decimal("48100"), FILTERS)
+            buy_quantity(Decimal("4"), Decimal("47000"), FILTERS)
 
     def test_sell_quantity_floors_dust(self):
         self.assertEqual(sell_quantity(Decimal("0.000109"), FILTERS),
@@ -163,17 +163,17 @@ class TestDecisionLogic(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_idle_waits_above_entry(self):
-        self.assertEqual(decide(State("idle"), Decimal("49000"), self.cfg), "WAIT")
+        self.assertEqual(decide(State("idle"), Decimal("48000"), self.cfg), "WAIT")
 
     def test_idle_buys_at_or_below_entry(self):
-        self.assertEqual(decide(State("idle"), Decimal("48100"), self.cfg), "BUY")
         self.assertEqual(decide(State("idle"), Decimal("47000"), self.cfg), "BUY")
+        self.assertEqual(decide(State("idle"), Decimal("46000"), self.cfg), "BUY")
 
     def test_holding_target_and_stop(self):
         s = State("holding")
-        self.assertEqual(decide(s, Decimal("49700"), self.cfg), "SELL_TARGET")
-        self.assertEqual(decide(s, Decimal("47500"), self.cfg), "SELL_STOP")
-        self.assertEqual(decide(s, Decimal("48500"), self.cfg), "WAIT")
+        self.assertEqual(decide(s, Decimal("49000"), self.cfg), "SELL_TARGET")
+        self.assertEqual(decide(s, Decimal("46200"), self.cfg), "SELL_STOP")
+        self.assertEqual(decide(s, Decimal("48000"), self.cfg), "WAIT")
 
     def test_done_and_kill_switch(self):
         self.assertEqual(decide(State("done"), Decimal("40000"), self.cfg), "DONE")
@@ -185,8 +185,8 @@ class TestBotFlowDryRun(unittest.TestCase):
     def test_full_dry_run_trade_places_no_real_orders(self):
         with tempfile.TemporaryDirectory() as td:
             cfg = make_cfg(td, dry_run=True)
-            client = FakeClient([Decimal("49000"), Decimal("48000"),
-                                 Decimal("49800")])
+            client = FakeClient([Decimal("48000"), Decimal("46000"),
+                                 Decimal("49500")])
             b = Bot(cfg, client, filters=FILTERS)
             with patch.dict(os.environ, {"KILL_SWITCH": "false"}):
                 self.assertEqual(b.step(), "WAIT")
@@ -201,7 +201,7 @@ class TestBotFlowDryRun(unittest.TestCase):
     def test_dry_run_stop_loss(self):
         with tempfile.TemporaryDirectory() as td:
             cfg = make_cfg(td, dry_run=True)
-            client = FakeClient([Decimal("48100"), Decimal("47400")])
+            client = FakeClient([Decimal("47000"), Decimal("46000")])
             b = Bot(cfg, client, filters=FILTERS)
             with patch.dict(os.environ, {"KILL_SWITCH": "false"}):
                 self.assertEqual(b.step(), "BUY_DRY_RUN")
@@ -213,7 +213,7 @@ class TestBotFlowLiveMocked(unittest.TestCase):
     def test_live_buy_fill_then_sell(self):
         with tempfile.TemporaryDirectory() as td:
             cfg = make_cfg(td, dry_run=False, api_key="k", api_secret="s")
-            client = FakeClient([Decimal("48000"), Decimal("49900")])
+            client = FakeClient([Decimal("46000"), Decimal("49500")])
             b = Bot(cfg, client, filters=FILTERS)
             with patch.dict(os.environ, {"KILL_SWITCH": "false"}):
                 self.assertEqual(b.step(), "BUY_FILLED")
@@ -228,7 +228,7 @@ class TestBotFlowLiveMocked(unittest.TestCase):
     def test_canceled_buy_stops_without_retry(self):
         with tempfile.TemporaryDirectory() as td:
             cfg = make_cfg(td, dry_run=False, api_key="k", api_secret="s")
-            client = FakeClient([Decimal("48000")])
+            client = FakeClient([Decimal("46000")])
             client.buy_status = "NEW"
             client.order_status = "CANCELED"
             b = Bot(cfg, client, filters=FILTERS)
@@ -268,6 +268,48 @@ class TestReconcile(unittest.TestCase):
             b.reconcile()
             self.assertEqual(b.state.phase, "idle")
 
+
+
+class TestModeSwitchGuard(unittest.TestCase):
+    """Dry-run state must never leak into live trading (or vice versa)."""
+
+    def _write_state(self, cfg, data):
+        Path(cfg.state_file).write_text(json.dumps(data), encoding="utf-8")
+
+    def test_dry_run_holding_state_reset_on_live_start(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(td, dry_run=False, api_key="k", api_secret="s")
+            self._write_state(cfg, {
+                "phase": "holding", "quantity": "0.00010",
+                "entry_fill_price": "47000", "dry_run": True,
+            })
+            client = FakeClient([Decimal("48000")])
+            with self.assertLogs("sukuna-bot", level="WARNING"):
+                b = Bot(cfg, client, filters=FILTERS)
+            self.assertEqual(b.state.phase, "idle")
+            self.assertIsNone(b.state.quantity)
+            self.assertEqual(client.orders, [])
+            saved = json.loads(Path(cfg.state_file).read_text())
+            self.assertEqual(saved["phase"], "idle")
+            self.assertIs(saved["dry_run"], False)
+
+    def test_legacy_state_without_dry_run_reset_on_live_start(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = make_cfg(td, dry_run=False, api_key="k", api_secret="s")
+            # Old state file format: no dry_run field at all.
+            self._write_state(cfg, {
+                "phase": "holding", "quantity": "0.00010",
+                "entry_fill_price": "47000",
+            })
+            client = FakeClient([Decimal("48000")])
+            with self.assertLogs("sukuna-bot", level="WARNING"):
+                b = Bot(cfg, client, filters=FILTERS)
+            self.assertEqual(b.state.phase, "idle")
+            self.assertIsNone(b.state.quantity)
+            self.assertEqual(client.orders, [])
+            saved = json.loads(Path(cfg.state_file).read_text())
+            self.assertEqual(saved["phase"], "idle")
+            self.assertIs(saved["dry_run"], False)
 
 class FakeResponse:
     def __init__(self, payload):
