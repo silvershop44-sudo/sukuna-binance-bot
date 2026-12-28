@@ -1,0 +1,30 @@
+# Render Blueprint — free Web Service. No secrets in this file:
+# BINANCE_API_KEY / BINANCE_API_SECRET are entered by Hassan in the
+# Render dashboard (Environment) and marked sync: false here.
+services:
+  - type: web
+    name: sukuna-binance-bot
+    runtime: python
+    plan: free
+    buildCommand: "true"          # stdlib only, nothing to install
+    startCommand: "python3 bot.py"
+    healthCheckPath: /health
+    envVars:
+      - key: BINANCE_API_KEY
+        sync: false
+      - key: BINANCE_API_SECRET
+        sync: false
+      - key: DRY_RUN
+        value: "true"             # start in dry-run; flip manually to trade
+      - key: KILL_SWITCH
+        value: "false"
+      - key: ENTRY_PRICE
+        value: "48100"
+      - key: TARGET_PRICE
+        value: "49700"
+      - key: STOP_PRICE
+        value: "47500"
+      - key: MAX_USDT
+        value: "5"
+      - key: POLL_SECONDS
+        value: "30"
